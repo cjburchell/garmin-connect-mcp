@@ -5,10 +5,16 @@ on:
   push:
     branches: [main]
     tags: ['v[0-9]*']
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: garmin-docker-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   image:
@@ -76,6 +82,22 @@ jobs:
           fi
           trap 'docker logout >/dev/null 2>&1' EXIT
           printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          if [[ -n "$version_tag" ]]; then
+            version_ref="$image:$version_tag"
+            if pull_output=$(docker pull --quiet "$version_ref" 2>&1); then
+              revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$version_ref")
+              if [[ "$revision" != "$GITHUB_SHA" ]]; then
+                echo "::error::The Docker Hub version tag already points to a different Git commit."
+                exit 1
+              fi
+              digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$version_ref")
+              printf 'Version already published: %s\n\nDigest reference: %s\n' "$version_ref" "$digest" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            elif ! grep -Eqi 'manifest unknown|manifest for .+ not found|not found: manifest unknown' <<< "$pull_output"; then
+              printf '%s\n' "$pull_output" >&2
+              exit 1
+            fi
+          fi
           docker push "$image:$TAG"
           digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$TAG")
           printf 'Published image: %s\n\nDigest reference: %s\n' "$image:$TAG" "$digest" >> "$GITHUB_STEP_SUMMARY"
