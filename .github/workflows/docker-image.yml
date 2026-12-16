@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v[0-9]*']
   workflow_dispatch:
 
 permissions:
@@ -53,13 +54,21 @@ jobs:
           done
           docker logs "$container"
           exit 1
-      - name: Publish commit image to Docker Hub
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Publish image to Docker Hub
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || github.repository_owner }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           image="${IMAGE,,}"
+          version_tag=
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version_tag="$GITHUB_REF_NAME"
+            if [[ ! "$version_tag" =~ ^v[0-9][a-zA-Z0-9_.-]{0,126}$ ]]; then
+              echo "::error::Use a Docker-compatible version tag such as v0.1.1 or v0.1.1-rc.1."
+              exit 1
+            fi
+          fi
           if [[ -z "$DOCKERHUB_TOKEN" ]]; then
             echo "::notice::Image built and tested. Set the DOCKERHUB_TOKEN Actions secret and rerun to publish."
             printf 'Image built and smoke-tested. Publication skipped because DOCKERHUB_TOKEN is unset.\n' >> "$GITHUB_STEP_SUMMARY"
@@ -70,3 +79,8 @@ jobs:
           docker push "$image:$TAG"
           digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image:$TAG")
           printf 'Published image: %s\n\nDigest reference: %s\n' "$image:$TAG" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$version_tag" ]]; then
+            docker tag "$image:$TAG" "$image:$version_tag"
+            docker push "$image:$version_tag"
+            printf '\nPublished version tag: %s\n' "$image:$version_tag" >> "$GITHUB_STEP_SUMMARY"
+          fi
