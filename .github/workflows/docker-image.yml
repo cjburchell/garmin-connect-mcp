@@ -3,7 +3,7 @@ name: Garmin Docker image
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: ['**']
     tags: ['v[0-9]*']
   release:
     types: [published]
@@ -61,18 +61,26 @@ jobs:
           docker logs "$container"
           exit 1
       - name: Publish image to Docker Hub
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        if: github.event_name != 'pull_request' && (github.ref_type == 'branch' || startsWith(github.ref, 'refs/tags/v'))
         env:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || github.repository_owner }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           image="${IMAGE,,}"
           version_tag=
+          branch_tag=
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             version_tag="$GITHUB_REF_NAME"
             if [[ ! "$version_tag" =~ ^v[0-9][a-zA-Z0-9_.-]{0,126}$ ]]; then
               echo "::error::Use a Docker-compatible version tag such as v0.1.1 or v0.1.1-rc.1."
               exit 1
+            fi
+          else
+            branch_tag="$GITHUB_REF_NAME"
+            if [[ ! "$branch_tag" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ || "$branch_tag" =~ ^(v[0-9]|sha-|branch-) ]]; then
+              branch_slug=$(printf '%s' "$branch_tag" | LC_ALL=C sed 's/[^a-zA-Z0-9_.-]/-/g' | cut -c1-105)
+              branch_hash=$(printf '%s' "$branch_tag" | sha256sum | cut -c1-12)
+              branch_tag="branch-$branch_slug-$branch_hash"
             fi
           fi
           if [[ -z "$DOCKERHUB_TOKEN" ]]; then
@@ -105,4 +113,14 @@ jobs:
             docker tag "$image:$TAG" "$image:$version_tag"
             docker push "$image:$version_tag"
             printf '\nPublished version tag: %s\n' "$image:$version_tag" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -n "$branch_tag" ]]; then
+            remote_head=$(git ls-remote --exit-code origin "$GITHUB_REF")
+            if [[ "${remote_head%%$'\t'*}" == "$GITHUB_SHA" ]]; then
+              docker tag "$image:$TAG" "$image:$branch_tag"
+              docker push "$image:$branch_tag"
+              printf '\nPublished branch tag: %s\n' "$image:$branch_tag" >> "$GITHUB_STEP_SUMMARY"
+            else
+              printf '\nBranch tip moved during the build. Published only the commit tag.\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
           fi
